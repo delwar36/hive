@@ -1,0 +1,193 @@
+import os
+import sys
+import importlib
+import json
+from pathlib import Path
+from typing import List, Dict, Any, Optional
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from dotenv import load_dotenv
+
+# Add the project root and exports to sys.path
+current_dir = Path(__file__).resolve().parent
+exports_dir = current_dir.parent.parent
+project_root = exports_dir.parent
+
+if str(exports_dir) not in sys.path:
+    sys.path.insert(0, str(exports_dir))
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+if str(project_root / "core") not in sys.path:
+    sys.path.insert(0, str(project_root / "core"))
+
+# Load environment variables
+load_dotenv(override=True)
+
+# Import the agent
+try:
+    # Use the absolute import path for the agent
+    agent_module = importlib.import_module("{{ agent_name }}.agent")
+    agent = agent_module.default_agent
+except ImportError as e:
+    print(f"Error importing agent {{ agent_name }}: {e}")
+    sys.exit(1)
+
+app = FastAPI(title="{{ agent_title }} Chat API")
+
+# Serve static files
+static_path = current_dir / "static"
+app.mount("/static", StaticFiles(directory=str(static_path)), name="static")
+
+class ChatRequest(BaseModel):
+    message: str
+    context: dict = {}
+
+class ChatResponse(BaseModel):
+    message: str
+    status: str
+    data: dict = {}
+
+@app.get("/")
+async def read_index():
+    from fastapi.responses import FileResponse
+    return FileResponse(static_path / "index.html")
+
+@app.get("/app.js")
+async def read_js():
+    from fastapi.responses import FileResponse
+    return FileResponse(static_path / "app.js")
+
+@app.get("/styles.css")
+async def read_css():
+    from fastapi.responses import FileResponse
+    return FileResponse(static_path / "styles.css")
+
+@app.get("/workflow")
+async def get_workflow():
+    """Return the agent's graph/workflow structure for visualization."""
+    try:
+        info = agent.info()
+        
+        # Determine memory keys safely
+        memory_keys = []
+        if hasattr(agent.graph, 'memory_keys'):
+            memory_keys = agent.graph.memory_keys
+        elif hasattr(info, 'memory_keys'):
+            memory_keys = info.memory_keys
+            
+        return {
+            "goal": {
+                "id": "goal",
+                "name": info.goal_name,
+                "description": info.goal_description
+            },
+            "nodes": info.nodes,
+            "entry_node": info.entry_node,
+            "memory_keys": memory_keys
+        }
+    except Exception as e:
+        print(f"Error in get_workflow: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/ask")
+async def ask_agent(chat_request: ChatRequest, request: Request):
+    try:
+        print(f"Received message: {chat_request.message}")
+        
+        # Dynamic Configuration from Headers
+        x_api_key = request.headers.get("X-Api-Key")
+        x_model = request.headers.get("X-Llm-Model")
+        
+        config_changed = False
+        
+        if x_model and x_model != agent.model:
+            print(f"Switching model: {agent.model} -> {x_model}")
+            agent.model = x_model
+            config_changed = True
+            
+        if x_api_key:
+            # Map model to env var
+            model_lower = agent.model.lower()
+            env_var = "OPENAI_API_KEY" # Default
+            
+            if "claude" in model_lower or "anthropic" in model_lower:
+                env_var = "ANTHROPIC_API_KEY"
+            elif "gpt" in model_lower:
+                env_var = "OPENAI_API_KEY"
+            elif "gemini" in model_lower:
+                env_var = "GOOGLE_API_KEY"
+            elif "mistral" in model_lower:
+                env_var = "MISTRAL_API_KEY"
+            elif "zai-glm" in model_lower or "cerebras" in model_lower:
+                env_var = "CEREBRAS_API_KEY"
+            
+            if os.environ.get(env_var) != x_api_key:
+                print(f"Updating API key for {env_var}")
+                os.environ[env_var] = x_api_key
+                config_changed = True
+        
+        if config_changed:
+            # Force re-initialization of runtime components in AgentRunner
+            # Re-invoking internal setup logic
+            agent._llm = None
+            agent._executor = None
+            agent._agent_runtime = None
+            # The next run() will trigger _setup_runtime()
+
+        # Determine the correct input key for the entry node
+        # Default to 'message', fallback to 'question' or the first available input key
+        input_key = "message"
+        try:
+            entry_node_id = agent.graph.entry_node
+            entry_node = next((n for n in agent.graph.nodes if n.id == entry_node_id), None)
+            if entry_node and entry_node.input_keys:
+                if "message" in entry_node.input_keys:
+                    input_key = "message"
+                elif "question" in entry_node.input_keys:
+                    input_key = "question"
+                else:
+                    input_key = entry_node.input_keys[0]
+        except Exception as e:
+            print(f"Warning: Could not determine input key from graph: {e}")
+
+        # Run the agent
+        input_data = {input_key: chat_request.message}
+        input_data.update(chat_request.context)
+        
+        result = await agent.run(input_data)
+        
+        if result.success:
+            # Try to find a sensible output to display
+            answer = (
+                result.output.get("answer") or 
+                result.output.get("response") or 
+                result.output.get("output") or 
+                result.output.get("final_response")
+            )
+            
+            if not answer:
+                if isinstance(result.output, dict) and len(result.output) == 1:
+                    # If there's only one key, use its value (e.g., {"capital": "Ottawa"} -> "Ottawa")
+                    answer = list(result.output.values())[0]
+                elif isinstance(result.output, dict) and len(result.output) > 1:
+                    # Multiple keys, return as formatted JSON code block
+                    answer = f"```json\n{json.dumps(result.output, indent=2)}\n```"
+                else:
+                    answer = str(result.output)
+
+            return ChatResponse(message=str(answer), status="success", data=result.output)
+        else:
+            return ChatResponse(message=f"Error: {result.error}", status="error")
+            
+    except Exception as e:
+        print(f"Error in ask_agent: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return ChatResponse(message=f"Internal Server Error: {str(e)}", status="error")
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

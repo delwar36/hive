@@ -174,6 +174,25 @@ def register_commands(subparsers: argparse._SubParsersAction) -> None:
     )
     shell_parser.set_defaults(func=cmd_shell)
 
+    # ui-gen command
+    ui_gen_parser = subparsers.add_parser(
+        "ui-gen",
+        help="Generate a chat UI for an agent",
+        description="Create a FastAPI backend and web frontend for the specified agent.",
+    )
+    ui_gen_parser.add_argument(
+        "agent_path",
+        type=str,
+        help="Path to agent folder",
+    )
+    ui_gen_parser.add_argument(
+        "--title",
+        "-t",
+        type=str,
+        help="Custom title for the UI",
+    )
+    ui_gen_parser.set_defaults(func=cmd_ui_gen)
+
 
 def cmd_run(args: argparse.Namespace) -> int:
     """Run an exported agent."""
@@ -1070,4 +1089,85 @@ def _interactive_multi(agents_dir: Path) -> int:
         print()
 
     orchestrator.cleanup()
+    return 0
+
+
+def cmd_ui_gen(args: argparse.Namespace) -> int:
+    """Generate a chat UI for an agent."""
+    from framework.ui.generator import UIGenerator
+
+    agent_path = Path(args.agent_path)
+    
+    # Create agent directory if it doesn't exist
+    if not agent_path.exists():
+        print(f"Creating agent directory: {agent_path}")
+        agent_path.mkdir(parents=True, exist_ok=True)
+
+    # Check for agent.py (required for the framework's default agent interface)
+    if not (agent_path / "agent.py").exists():
+        # Maybe it's a JSON agent?
+        if not (agent_path / "agent.json").exists():
+            # Create a minimal agent.py stub for UI generation
+            print(f"Creating minimal agent stub in {agent_path}")
+            stub_content = '''"""
+Minimal agent stub - replace with your actual agent implementation.
+"""
+from pathlib import Path
+from framework.graph import Goal, SuccessCriterion
+from framework.graph.edge import GraphSpec
+from framework.graph.node import NodeSpec
+from framework.runner import AgentRunner
+
+# Define a simple goal
+GOAL = Goal(
+    id="placeholder-goal",
+    name="Placeholder Goal",
+    description="Replace this with your actual goal",
+    success_criteria=[
+        SuccessCriterion(
+            id="placeholder",
+            description="Placeholder criterion",
+            metric="pass_fail",
+            target=1.0,
+            weight=1.0,
+        )
+    ],
+)
+
+# Define a simple node
+NODES = [
+    NodeSpec(
+        id="placeholder-node",
+        name="Placeholder Node",
+        description="Replace with your actual node",
+        node_type="llm_generate",
+        system_prompt="You are a helpful assistant.",
+        input_keys=["message"],
+        output_keys=["response"],
+    )
+]
+
+# Define the graph
+GRAPH = GraphSpec(
+    id="placeholder-graph",
+    goal_id=GOAL.id,
+    entry_node="placeholder-node",
+    nodes=NODES,
+    memory_keys=["message", "response"],
+)
+
+# Create default agent instance
+default_agent = AgentRunner(
+    agent_path=Path(__file__).parent,
+    graph=GRAPH,
+    goal=GOAL,
+)
+'''
+            (agent_path / "agent.py").write_text(stub_content)
+
+    agent_name = agent_path.name
+    
+    ui_gen = UIGenerator()
+    ui_gen.generate(agent_path, agent_name, args.title)
+    
     return 0

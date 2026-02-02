@@ -1,0 +1,13 @@
+#!/bin/bash
+# run_ui.sh - Start the Agent Chat UI
+
+# Get the script directory
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
+# Root is 2 levels up from exports/{{ agent_name }}
+ROOT_DIR="$( cd "$SCRIPT_DIR/../.." &> /dev/null && pwd )"
+
+# Add core and exports to PYTHONPATH
+export PYTHONPATH=$PYTHONPATH:$ROOT_DIR/core:$ROOT_DIR/exports
+
+echo "Starting {{ agent_title }} UI at http://localhost:8000"
+"$ROOT_DIR/core/.venv/bin/python" "$SCRIPT_DIR/ui/server.py"

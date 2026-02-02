@@ -96,7 +96,14 @@ claude> /testing-agent
 
 # Run your agent
 PYTHONPATH=core:exports python -m your_agent_name run --input '{...}'
-```
+
+### Chat UI Generation
+
+# 1. Generate the UI (one command)
+./hive-ui.sh exports/your_agent_name --title "AI Assistant"
+
+# 2. Launch
+./exports/your_agent_name/run_ui.sh
 
 **[📖 Complete Setup Guide](ENVIRONMENT_SETUP.md)** - Detailed instructions for agent development
 

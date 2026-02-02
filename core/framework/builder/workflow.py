@@ -710,6 +710,20 @@ class GraphBuilder:
         lines.append("GRAPH = GraphSpec.model_validate_json('''")
         lines.append(graph_json)
         lines.append("''')")
+        
+        lines.extend([
+            "",
+            "",
+            "# Runtime instance",
+            "from pathlib import Path",
+            "from framework.runner import AgentRunner",
+            "",
+            "default_agent = AgentRunner(",
+            "    agent_path=Path(__file__).parent,",
+            "    graph=GRAPH,",
+            "    goal=GOAL,",
+            ")"
+        ])
 
         return "\n".join(lines)
 
